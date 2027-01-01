@@ -1,0 +1,68 @@
+name: Notify release
+description: >-
+  Tells a control center which version of a repository was published, with
+  POST {control-center-url}/api/v1/releases. By default a failure is only a warning.
+
+inputs:
+  control-center-url:
+    description: Base URL of the control center. https only (http://localhost for tests).
+    required: true
+  key:
+    description: Key sent in the x-reebot-key header. Pass it from a secret.
+    required: true
+  version:
+    description: Released version, X.Y.Z. Empty takes it from tag.
+    default: ""
+  tag:
+    description: Released tag. Empty takes v plus the version.
+    default: ""
+  previous-tag:
+    description: Tag of the previous release.
+    default: ""
+  commit-sha:
+    description: Released commit.
+    default: ${{ github.sha }}
+  repository:
+    description: Repository as owner/name.
+    default: ${{ github.repository }}
+  environment:
+    description: production, staging or preview.
+    default: production
+  changelog:
+    description: Markdown notes, cut to 60000 characters.
+    default: ""
+  released-at:
+    description: ISO 8601 time of the release. Empty uses the current time.
+    default: ""
+  url:
+    description: Link to the release or the deployment.
+    default: ""
+  fail-on-error:
+    description: '"true" fails the step when the notification fails; otherwise it only warns.'
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+        package-manager-cache: false
+
+    - name: Notify the control center
+      shell: bash
+      env:
+        CONTROL_CENTER_URL: ${{ inputs.control-center-url }}
+        CONTROL_CENTER_KEY: ${{ inputs.key }}
+        VERSION: ${{ inputs.version }}
+        TAG: ${{ inputs.tag }}
+        PREVIOUS_TAG: ${{ inputs.previous-tag }}
+        COMMIT_SHA: ${{ inputs.commit-sha }}
+        REPOSITORY: ${{ inputs.repository }}
+        RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+        CHANGELOG: ${{ inputs.changelog }}
+        RELEASED_AT: ${{ inputs.released-at }}
+        RELEASE_URL: ${{ inputs.url }}
+        FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+      run: node "${GITHUB_ACTION_PATH}/notify-release.mjs"

@@ -1,6 +1,7 @@
 name: Test actions
 
-# Unit tests of the composite actions in actions/ (version, changelog, branch policy, token, setup).
+# Unit tests of the composite actions in actions/ (version, changelog, branch policy, token, setup,
+# release notification).
 
 on:
   workflow_dispatch:
