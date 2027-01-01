@@ -3,6 +3,7 @@ name: Test actions
 # Unit tests of the composite actions in actions/ (version, changelog, branch policy, token, setup).
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "actions/**"
