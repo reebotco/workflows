@@ -19,6 +19,7 @@ Copy the files from `templates/`:
 | --- | --- |
 | Application | `templates/app/ci.yml`, `templates/app/release.yml`, `templates/common/branch-policy.yml`, optionally `templates/app/stale-branches.yml` |
 | Packages (Changesets) | `templates/packages/ci.yml`, `templates/packages/release.yml`, `templates/common/branch-policy.yml` |
+| Published by another path | `templates/common/notify-release.yml` |
 
 Also available: `templates/dependabot.yml`, `templates/CODEOWNERS`, `templates/pull_request_template.md`.
 
@@ -164,10 +165,30 @@ Permissions: `contents: write`, `pull-requests: read`.
 | `versioning` | string | `semver-tags` | `none` skips everything |
 | `initial-version` | string | `0.1.0` | First version; use the same value as in `release-pr.yml` |
 | `timeout-minutes` | number | `10` | Job timeout |
+| `control-center-url` | string | empty | Base URL (https) of a control center told about each new release |
+| `release-environment` | string | `production` | `production`, `staging` or `preview`, sent to the control center |
 
 | Secret | Required | Description |
 | --- | --- | --- |
 | `APP_ID`, `APP_PRIVATE_KEY` | no | GitHub App that creates the tag and release |
+| `CONTROL_CENTER_KEY` | no | Key of the control center |
+
+With both `control-center-url` and `CONTROL_CENTER_KEY`, a run that creates a release also
+reports it (version, tag, previous tag, changelog and release link) as described in
+[`notify-release.yml`](#notify-releaseyml). Without them nothing changes. A failed
+notification never fails the job.
+
+```yaml
+  release:
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: reebotco/workflows/.github/workflows/release.yml@v1
+    with:
+      control-center-url: https://control-center.example.com
+    secrets:
+      CONTROL_CENTER_KEY: ${{ secrets.CONTROL_CENTER_KEY }}
+```
 
 | Output | Description |
 | --- | --- |
@@ -175,6 +196,49 @@ Permissions: `contents: write`, `pull-requests: read`.
 | `version`, `tag` | `X.Y.Z` and `vX.Y.Z` |
 | `previous-tag` | Previous tag, empty on the first release |
 | `changelog` | Markdown with commit messages. It is untrusted text: pass it through `env`, never inside `run` |
+
+### `notify-release.yml`
+
+Reports a published version to a control center, for repositories that publish by another
+path than `release.yml` (for example after a deployment). Permissions: none.
+
+It sends `POST {control-center-url}/api/v1/releases` with the key in the `x-reebot-key`
+header and the JSON body `{version, tag, previousTag?, commitSha, repository, environment,
+changelog?, releasedAt, url?}`. Status 200 and 201 are success. Network errors, 408, 429 and
+5xx are retried up to 4 times with a growing delay; any other status is not retried.
+Redirects are not followed. Only `https://` URLs are accepted (`http://localhost` for tests).
+
+| Input | Type | Default | Description |
+| --- | --- | --- | --- |
+| `control-center-url` | string | required | Base URL of the control center |
+| `version`, `tag` | string | empty | At least one. The other is derived (`v` prefix) |
+| `release-environment` | string | `production` | `production`, `staging` or `preview` |
+| `previous-tag` | string | empty | Previous release |
+| `changelog` | string | empty | Markdown notes, cut to 60000 characters |
+| `commit-sha` | string | empty | Released commit; empty uses the commit of the run |
+| `url` | string | empty | Link to the release or deployment |
+| `fail-on-error` | boolean | `false` | Fail the job on error; otherwise only a warning |
+| `runner` | string | `ubuntu-latest` | Runner |
+| `timeout-minutes` | number | `10` | Job timeout |
+
+| Secret | Required | Description |
+| --- | --- | --- |
+| `CONTROL_CENTER_KEY` | no | Key of the control center; without it nothing is sent and a warning is shown |
+
+Outputs: none.
+
+```yaml
+  notify:
+    needs: deploy
+    permissions: {}
+    uses: reebotco/workflows/.github/workflows/notify-release.yml@v1
+    with:
+      control-center-url: https://control-center.example.com
+      version: 1.4.0
+      release-environment: staging
+    secrets:
+      CONTROL_CENTER_KEY: ${{ secrets.CONTROL_CENTER_KEY }}
+```
 
 ### `back-merge.yml`
 
@@ -256,6 +320,7 @@ workflows still run and print a warning.
 | `actions/branch-policy` | Branch and title rules |
 | `actions/bot-token` | GitHub App token with fallback to `GITHUB_TOKEN` |
 | `actions/setup-pnpm` | Node and pnpm versions of the repository, registry and store cache |
+| `actions/notify-release` | Report a published version to a control center |
 
 ## Migrating from local version scripts
 

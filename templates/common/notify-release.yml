@@ -1,0 +1,23 @@
+# For repositories that publish by another path than release.yml: copy to
+# .github/workflows/notify-release.yml and set the CONTROL_CENTER_KEY secret.
+# Here a GitHub Release published by hand or by another tool is announced. To announce a
+# deployment instead, call the workflow from a job that `needs` the deployment job.
+name: Notify release
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  notify:
+    uses: reebotco/workflows/.github/workflows/notify-release.yml@v1
+    with:
+      control-center-url: https://control-center.example.com
+      tag: ${{ github.event.release.tag_name }}
+      release-environment: ${{ github.event.release.prerelease && 'preview' || 'production' }}
+      changelog: ${{ github.event.release.body }}
+      url: ${{ github.event.release.html_url }}
+    secrets:
+      CONTROL_CENTER_KEY: ${{ secrets.CONTROL_CENTER_KEY }}
