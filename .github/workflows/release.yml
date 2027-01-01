@@ -7,7 +7,8 @@ name: Release
 #
 # The caller grants: contents: write, pull-requests: read (to list the merged pull
 # requests in the notes). Pass APP_ID and APP_PRIVATE_KEY so that the tag and release
-# events can trigger other workflows, or chain a job on the outputs. See README.md.
+# events can trigger other workflows, or chain a job on the outputs. With control-center-url
+# and CONTROL_CENTER_KEY it also reports a new release to a control center. See README.md.
 
 on:
   workflow_call:
@@ -28,12 +29,23 @@ on:
         description: Job timeout in minutes.
         type: number
         default: 10
+      control-center-url:
+        description: Base URL (https) of a control center told about each new release. Needs CONTROL_CENTER_KEY.
+        type: string
+        default: ""
+      release-environment:
+        description: Environment reported to the control center (production, staging or preview).
+        type: string
+        default: production
     secrets:
       APP_ID:
         description: ID of a GitHub App that authors the automation. Optional, falls back to GITHUB_TOKEN.
         required: false
       APP_PRIVATE_KEY:
         description: Private key of that App. Optional.
+        required: false
+      CONTROL_CENTER_KEY:
+        description: Key of the control center. Optional.
         required: false
     outputs:
       version:
@@ -72,6 +84,7 @@ jobs:
       changelog: ${{ steps.version.outputs.changelog }}
     env:
       GH_REPO: ${{ github.repository }}
+      NOTIFY_RELEASE: ${{ inputs.control-center-url != '' && secrets.CONTROL_CENTER_KEY != '' }}
     steps:
       - name: Skip when versions are managed by the caller
         if: ${{ inputs.versioning == 'none' }}
@@ -133,3 +146,18 @@ jobs:
           gh release create "${TAG}" --verify-tag --title "${TAG}" --notes-file "${NOTES_FILE}"
           echo "Released ${TAG}."
           echo "released=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Notify the control center
+        if: ${{ steps.release.outputs.released == 'true' && env.NOTIFY_RELEASE == 'true' }}
+        # The release is already published: a failed notification never fails the job.
+        continue-on-error: true
+        uses: reebotco/workflows/actions/notify-release@v1
+        with:
+          control-center-url: ${{ inputs.control-center-url }}
+          key: ${{ secrets.CONTROL_CENTER_KEY }}
+          version: ${{ steps.version.outputs.version }}
+          tag: ${{ steps.version.outputs.tag }}
+          previous-tag: ${{ steps.version.outputs.previous-tag }}
+          environment: ${{ inputs.release-environment }}
+          changelog: ${{ steps.version.outputs.changelog }}
+          url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ steps.version.outputs.tag }}

@@ -1,0 +1,81 @@
+name: Notify release
+
+# Reusable. For repositories that publish by another path than release.yml (for example
+# after a deployment): tells a control center which version is published, with
+# POST {control-center-url}/api/v1/releases. A failure is only a warning unless
+# fail-on-error is true. The caller needs no permissions. See README.md.
+
+on:
+  workflow_call:
+    inputs:
+      control-center-url:
+        description: Base URL of the control center (https).
+        type: string
+        required: true
+      version:
+        description: Released version, X.Y.Z. Empty takes it from tag.
+        type: string
+        default: ""
+      tag:
+        description: Released tag. Empty takes v plus the version.
+        type: string
+        default: ""
+      release-environment:
+        description: production, staging or preview.
+        type: string
+        default: production
+      previous-tag:
+        description: Tag of the previous release.
+        type: string
+        default: ""
+      changelog:
+        description: Markdown notes, cut to 60000 characters.
+        type: string
+        default: ""
+      commit-sha:
+        description: Released commit. Empty uses the commit of the run.
+        type: string
+        default: ""
+      url:
+        description: Link to the release or the deployment.
+        type: string
+        default: ""
+      fail-on-error:
+        description: Fail the job when the notification fails.
+        type: boolean
+        default: false
+      runner:
+        description: Runner label, or a JSON array of labels for self-hosted runners.
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        description: Job timeout in minutes.
+        type: number
+        default: 10
+    secrets:
+      CONTROL_CENTER_KEY:
+        description: Key of the control center. Without it nothing is sent.
+        required: false
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Notify the control center
+    permissions: {}
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Send the release
+        uses: reebotco/workflows/actions/notify-release@v1
+        with:
+          control-center-url: ${{ inputs.control-center-url }}
+          key: ${{ secrets.CONTROL_CENTER_KEY }}
+          version: ${{ inputs.version }}
+          tag: ${{ inputs.tag }}
+          previous-tag: ${{ inputs.previous-tag }}
+          commit-sha: ${{ inputs.commit-sha || github.sha }}
+          environment: ${{ inputs.release-environment }}
+          changelog: ${{ inputs.changelog }}
+          url: ${{ inputs.url }}
+          fail-on-error: ${{ inputs.fail-on-error }}
