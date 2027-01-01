@@ -1,0 +1,31 @@
+# Copy to .github/dependabot.yml in each repository (Dependabot cannot inherit it).
+# Replace @your-scope with the scope of your internal packages.
+version: 2
+# Private packages need a registry and a Dependabot secret:
+# registries:
+#   internal:
+#     type: npm-registry
+#     url: https://npm.pkg.github.com
+#     token: ${{ secrets.PACKAGES_TOKEN }}
+updates:
+  - package-ecosystem: npm
+    directory: /
+    # registries: [internal]
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      # The first matching group wins.
+      internal-packages:
+        patterns: ["@your-scope/*"]
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope

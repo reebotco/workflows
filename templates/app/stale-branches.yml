@@ -1,0 +1,23 @@
+# Optional: copy to .github/workflows/stale-branches.yml
+name: Stale branches
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Preview only
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  cleanup:
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: reebotco/workflows/.github/workflows/stale-branches.yml@v1
+    with:
+      dry-run: ${{ inputs.dry-run == true }}

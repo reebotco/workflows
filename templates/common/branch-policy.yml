@@ -1,0 +1,13 @@
+# Any repository: copy to .github/workflows/branch-policy.yml
+name: Branch policy
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  branch-policy:
+    uses: reebotco/workflows/.github/workflows/branch-policy.yml@v1

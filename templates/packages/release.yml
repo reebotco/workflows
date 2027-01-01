@@ -1,0 +1,49 @@
+# Package repository (Changesets): copy to .github/workflows/release.yml
+# Changesets owns versions and tags, so there is no release.yml call here.
+name: Release
+
+on:
+  push:
+    branches: [develop, main]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  packages:
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: write
+    uses: reebotco/workflows/.github/workflows/publish-packages.yml@v1
+    with:
+      build-command: pnpm build
+      # snapshot: true  # also publish the develop dist-tag
+    secrets:
+      APP_ID: ${{ secrets.APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+
+  release-pr:
+    if: github.ref == 'refs/heads/develop'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: reebotco/workflows/.github/workflows/release-pr.yml@v1
+    with:
+      versioning: none
+    secrets:
+      APP_ID: ${{ secrets.APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+
+  back-merge:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: reebotco/workflows/.github/workflows/back-merge.yml@v1
+    secrets:
+      APP_ID: ${{ secrets.APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}

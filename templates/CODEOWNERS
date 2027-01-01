@@ -1,0 +1,3 @@
+# Copy to .github/CODEOWNERS and replace with your teams.
+* @your-org/your-team
+/.github/ @your-org/platform-team

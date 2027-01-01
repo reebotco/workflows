@@ -1,0 +1,55 @@
+# Application repository: copy to .github/workflows/release.yml
+# Push to develop opens the release pull request. Push to main tags the release
+# and brings hotfixes back to develop.
+name: Release
+
+on:
+  push:
+    branches: [develop, main]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release-pr:
+    if: github.ref == 'refs/heads/develop'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: reebotco/workflows/.github/workflows/release-pr.yml@v1
+    secrets:
+      APP_ID: ${{ secrets.APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: reebotco/workflows/.github/workflows/release.yml@v1
+    secrets:
+      APP_ID: ${{ secrets.APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+
+  back-merge:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: reebotco/workflows/.github/workflows/back-merge.yml@v1
+    secrets:
+      APP_ID: ${{ secrets.APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+
+  # Chain a deployment or a notification on the release:
+  # deploy:
+  #   needs: release
+  #   if: needs.release.outputs.released == 'true'
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - env:
+  #         TAG: ${{ needs.release.outputs.tag }}
+  #       run: echo "Deploy ${TAG}"

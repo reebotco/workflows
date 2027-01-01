@@ -1,0 +1,23 @@
+# Application repository: copy to .github/workflows/ci.yml
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  ci:
+    uses: reebotco/workflows/.github/workflows/ci.yml@v1
+    # Private packages: uncomment and set your scope.
+    # with:
+    #   npm-scope: "@your-scope"
+    # secrets:
+    #   PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+
+  secret-scan:
+    uses: reebotco/workflows/.github/workflows/secret-scan.yml@v1
