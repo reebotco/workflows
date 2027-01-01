@@ -1,0 +1,57 @@
+name: Lint workflows
+
+# Lints the workflows of this repository, which every other repository calls.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - "templates/**"
+      - "actions/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - "templates/**"
+      - "actions/**"
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    name: actionlint
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint
+        run: |
+          set -euo pipefail
+          # GitHub's runners are x64; a self-hosted runner may be ARM.
+          case "$(uname -m)" in
+            aarch64 | arm64) arch=arm64 ;;
+            *) arch=amd64 ;;
+          esac
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_${arch}.tar.gz"
+          base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
+          curl --fail --silent --show-error --location --output "${RUNNER_TEMP}/${archive}" "${base}/${archive}"
+          curl --fail --silent --show-error --location --output "${RUNNER_TEMP}/checksums.txt" \
+            "${base}/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
+          (cd "${RUNNER_TEMP}" && grep " ${archive}\$" checksums.txt | sha256sum --check --strict)
+          mkdir -p "${RUNNER_TEMP}/actionlint"
+          tar --extract --gzip --file "${RUNNER_TEMP}/${archive}" --directory "${RUNNER_TEMP}/actionlint" actionlint
+          echo "${RUNNER_TEMP}/actionlint" >> "${GITHUB_PATH}"
+
+      - name: Run actionlint
+        run: |
+          actionlint -color
+          find templates -name '*.yml' ! -name dependabot.yml -print0 | xargs -0 actionlint -color
