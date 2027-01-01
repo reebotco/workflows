@@ -1,0 +1,41 @@
+name: Bot token
+description: >-
+  Creates an installation token for a GitHub App. Pull requests, tags and releases
+  made with it trigger workflows (GITHUB_TOKEN ones do not). Falls back to
+  GITHUB_TOKEN, with a warning, when the App credentials are missing.
+
+inputs:
+  app-id:
+    description: ID of the GitHub App.
+    default: ""
+  private-key:
+    description: Private key of the GitHub App.
+    default: ""
+  fallback-token:
+    description: Token used when the App credentials are missing.
+    required: true
+
+outputs:
+  token:
+    description: The App installation token, or the fallback token.
+    value: ${{ steps.app.outputs.token || inputs.fallback-token }}
+  is-bot:
+    description: '"true" when the App token was created, "false" on the fallback.'
+    value: ${{ steps.app.outputs.token != '' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Create the App token
+      id: app
+      if: ${{ inputs.app-id != '' && inputs.private-key != '' }}
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        app-id: ${{ inputs.app-id }}
+        private-key: ${{ inputs.private-key }}
+
+    - name: Warn about the fallback
+      if: ${{ inputs.app-id == '' || inputs.private-key == '' }}
+      shell: bash
+      run: |
+        echo "::warning title=GitHub App not configured::The APP_ID or APP_PRIVATE_KEY secret is missing, so GITHUB_TOKEN is used. Pull requests, tags and releases created by GITHUB_TOKEN do not trigger other workflows: CI will NOT run on the automated pull request."

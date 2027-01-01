@@ -1,0 +1,52 @@
+name: Branch policy
+description: >-
+  Fails a pull request that breaks the branching model: into production only from the
+  development branch or hotfix/*, into development and integration branches only from
+  work branches. Optionally checks that the title is a Conventional Commit.
+
+inputs:
+  base-ref:
+    description: Base branch of the pull request.
+    required: true
+  head-ref:
+    description: Head branch of the pull request.
+    required: true
+  title:
+    description: Title of the pull request.
+    default: ""
+  check-title:
+    description: Validate the title as a Conventional Commit.
+    default: "true"
+  development-branch:
+    description: Branch where work is integrated.
+    default: develop
+  production-branch:
+    description: Branch that is released to production.
+    default: main
+  integration-branches:
+    description: Extra integration branches, comma or newline separated.
+    default: ""
+  branch-prefixes:
+    description: Allowed work branch prefixes, comma or newline separated. Empty uses the defaults.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+
+    - name: Check the policy
+      shell: bash
+      env:
+        BASE_REF: ${{ inputs.base-ref }}
+        HEAD_REF: ${{ inputs.head-ref }}
+        PR_TITLE: ${{ inputs.title }}
+        CHECK_TITLE: ${{ inputs.check-title }}
+        DEVELOPMENT_BRANCH: ${{ inputs.development-branch }}
+        PRODUCTION_BRANCH: ${{ inputs.production-branch }}
+        INTEGRATION_BRANCHES: ${{ inputs.integration-branches }}
+        BRANCH_PREFIXES: ${{ inputs.branch-prefixes }}
+      run: node "${GITHUB_ACTION_PATH}/branch-policy.mjs"

@@ -1,0 +1,136 @@
+name: Next version
+description: >-
+  Computes the next release version and a changelog grouped by type from the
+  Conventional Commits since the last v* tag. Used by release-pr.yml and release.yml.
+
+inputs:
+  head:
+    description: Last commit to include (a ref or SHA).
+    default: HEAD
+  tag-from:
+    description: Ref where the previous v* tag is searched. Defaults to head.
+    default: ""
+  versioning:
+    description: "`semver-tags` computes vX.Y.Z; `none` lists commits only."
+    default: semver-tags
+  initial-version:
+    description: Version (X.Y.Z) of the first release, used when there is no v* tag yet.
+    default: "0.1.0"
+  compare-head:
+    description: Right side of the "Full changelog" compare link. Defaults to the new tag.
+    default: ""
+  date:
+    description: Date (YYYY-MM-DD) used in the title when versioning is none. Defaults to today (UTC).
+    default: ""
+  github-token:
+    description: >-
+      Token that reads the pull requests of each commit (contents: read, pull-requests: read).
+      If it cannot read them, the Summary falls back to the `(#N)` suffix of the commit subjects.
+    default: ${{ github.token }}
+  develop-branch:
+    description: Integration branch. Pull requests whose head is this branch (release pull requests) are not listed.
+    default: develop
+  production-branch:
+    description: Production branch. Pull requests whose head is this branch (back-merges) are not listed.
+    default: main
+
+outputs:
+  version:
+    description: Next version without the v prefix. Empty when versioning is none.
+    value: ${{ steps.compute.outputs.version }}
+  tag:
+    description: Next tag, vX.Y.Z. Empty when versioning is none.
+    value: ${{ steps.compute.outputs.tag }}
+  previous-tag:
+    description: Last v* tag found, or empty.
+    value: ${{ steps.compute.outputs.previous-tag }}
+  bump:
+    description: initial, major, minor, patch or none.
+    value: ${{ steps.compute.outputs.bump }}
+  has-commits:
+    description: Whether there are releasable commits ("true" or "false").
+    value: ${{ steps.compute.outputs.has-commits }}
+  title:
+    description: "Pull request title: `release: vX.Y.Z` or `release: <date>`."
+    value: ${{ steps.compute.outputs.title }}
+  notes-file:
+    description: Path of the Markdown changelog.
+    value: ${{ steps.compute.outputs.notes-file }}
+  checklist-file:
+    description: Path of the Markdown checklist (release pull request only).
+    value: ${{ steps.compute.outputs.checklist-file }}
+  changelog:
+    description: Markdown changelog grouped by type. Commit messages are untrusted text.
+    value: ${{ steps.compute.outputs.changelog }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+
+    - name: List the commits of the release
+      shell: bash
+      env:
+        HEAD_REF: ${{ inputs.head }}
+        TAG_FROM: ${{ inputs.tag-from }}
+        VERSIONING: ${{ inputs.versioning }}
+        REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        INITIAL_VERSION: ${{ inputs.initial-version }}
+      run: |
+        set -euo pipefail
+        args=(--head "${HEAD_REF}" --versioning "${VERSIONING}" --repo-url "${REPO_URL}" --out-dir "${RUNNER_TEMP}/next-version" --initial-version "${INITIAL_VERSION}" --shas-only)
+        if [ -n "${TAG_FROM}" ]; then args+=(--tag-from "${TAG_FROM}"); fi
+        node "${GITHUB_ACTION_PATH}/next-version.mjs" "${args[@]}"
+
+    - name: Find the merged pull requests of those commits
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        DEVELOP: ${{ inputs.develop-branch }}
+        PRODUCTION: ${{ inputs.production-branch }}
+      run: |
+        set -uo pipefail
+        dir="${RUNNER_TEMP}/next-version"
+        : > "${dir}/prs.ndjson"
+        failed=false
+        while read -r sha; do
+          [ -n "${sha}" ] || continue
+          if ! gh api "repos/${GH_REPO}/commits/${sha}/pulls" \
+            | jq -c --arg develop "${DEVELOP}" --arg production "${PRODUCTION}" \
+              --arg sha "${sha}" '.[] | select(.merged_at != null and .head.ref != $develop and .head.ref != $production) | {number, title, author: .user.login, url: .html_url, sha: $sha}' \
+              >> "${dir}/prs.ndjson"; then
+            failed=true
+            break
+          fi
+        done < "${dir}/commit-shas.txt"
+        if [ "${failed}" = "true" ]; then
+          echo "::warning::Could not read the pull requests of the commits (token needs contents: read and pull-requests: read). The Summary falls back to the (#N) suffix of the commit subjects."
+          rm -f "${dir}/prs.json"
+        else
+          jq -s 'group_by(.number) | map(.[0] + {shas: map(.sha)} | del(.sha)) | sort_by(.number)' "${dir}/prs.ndjson" > "${dir}/prs.json"
+        fi
+
+    - name: Compute version and changelog
+      id: compute
+      shell: bash
+      env:
+        HEAD_REF: ${{ inputs.head }}
+        TAG_FROM: ${{ inputs.tag-from }}
+        VERSIONING: ${{ inputs.versioning }}
+        COMPARE_HEAD: ${{ inputs.compare-head }}
+        RELEASE_DATE: ${{ inputs.date }}
+        INITIAL_VERSION: ${{ inputs.initial-version }}
+        DEVELOP: ${{ inputs.develop-branch }}
+        REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+      run: |
+        set -euo pipefail
+        args=(--head "${HEAD_REF}" --versioning "${VERSIONING}" --repo-url "${REPO_URL}" --out-dir "${RUNNER_TEMP}/next-version" --initial-version "${INITIAL_VERSION}" --develop-branch "${DEVELOP}")
+        if [ -n "${TAG_FROM}" ]; then args+=(--tag-from "${TAG_FROM}"); fi
+        if [ -n "${COMPARE_HEAD}" ]; then args+=(--compare-head "${COMPARE_HEAD}"); fi
+        if [ -n "${RELEASE_DATE}" ]; then args+=(--date "${RELEASE_DATE}"); fi
+        if [ -f "${RUNNER_TEMP}/next-version/prs.json" ]; then args+=(--prs-file "${RUNNER_TEMP}/next-version/prs.json"); fi
+        node "${GITHUB_ACTION_PATH}/next-version.mjs" "${args[@]}"

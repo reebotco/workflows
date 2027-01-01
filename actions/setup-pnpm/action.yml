@@ -1,0 +1,95 @@
+name: Set up Node and pnpm
+description: >-
+  Installs the Node and pnpm versions pinned by the repository and caches the pnpm
+  store. It only uses actions owned by GitHub, so restrictive Actions policies work.
+
+inputs:
+  working-directory:
+    description: Directory that contains package.json.
+    default: .
+  node-version:
+    description: Forces a Node version. Empty reads it from the repository.
+    default: ""
+  node-version-file:
+    description: >-
+      File that pins Node, relative to working-directory. Empty picks .nvmrc,
+      .node-version or package.json (engines.node), in that order.
+    default: ""
+  pnpm-version:
+    description: Forces a pnpm version. Empty reads packageManager, then engines.pnpm.
+    default: ""
+  registry-url:
+    description: Package registry to authenticate against with NODE_AUTH_TOKEN. Empty configures none.
+    default: ""
+  scope:
+    description: npm scope served by registry-url.
+    default: ""
+  cache:
+    description: Cache the pnpm store (GitHub hosted runners only).
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Find the Node version file
+      id: node
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.working-directory }}
+        FORCED: ${{ inputs.node-version }}
+        FILE: ${{ inputs.node-version-file }}
+      run: |
+        set -euo pipefail
+        file=""
+        if [ -z "${FORCED}" ]; then
+          if [ -z "${FILE}" ]; then
+            for candidate in .nvmrc .node-version package.json; do
+              if [ -f "${DIRECTORY}/${candidate}" ]; then FILE="${candidate}"; break; fi
+            done
+          fi
+          if [ -z "${FILE}" ]; then
+            echo "::error::No Node version: add .nvmrc or engines.node, or set the node-version input."
+            exit 1
+          fi
+          file="${DIRECTORY}/${FILE}"
+        fi
+        echo "file=${file}" >> "${GITHUB_OUTPUT}"
+
+    - name: Set up Node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        node-version-file: ${{ steps.node.outputs.file }}
+        registry-url: ${{ inputs.registry-url }}
+        scope: ${{ inputs.scope }}
+        package-manager-cache: false
+
+    - name: Install pnpm
+      id: pnpm
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.working-directory }}
+        FORCED: ${{ inputs.pnpm-version }}
+      run: |
+        set -euo pipefail
+        version="$(node "${GITHUB_ACTION_PATH}/pnpm-version.mjs" "${DIRECTORY}/package.json" "${FORCED}")"
+        # Installed from the public registry, whatever registry the project uses.
+        npm install --global --registry=https://registry.npmjs.org "pnpm@${version}"
+        if [ -n "${FORCED}" ]; then
+          # Otherwise pnpm switches back to the version in packageManager.
+          {
+            echo "npm_config_manage_package_manager_versions=false"
+            echo "pnpm_config_manage_package_manager_versions=false"
+            echo "pnpm_config_pm_on_fail=ignore"
+          } >> "${GITHUB_ENV}"
+        fi
+        cd "${DIRECTORY}"
+        echo "store=$(pnpm store path --silent)" >> "${GITHUB_OUTPUT}"
+
+    - name: Cache the pnpm store
+      if: ${{ inputs.cache == 'true' && runner.environment == 'github-hosted' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm.outputs.store }}
+        key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pnpm-lock.yaml') }}
+        restore-keys: pnpm-${{ runner.os }}-${{ runner.arch }}-
