@@ -1,0 +1,321 @@
+name: CI
+
+# Reusable continuous integration for pnpm repositories: install, lint, format
+# check, type check, test and build, plus an optional dependency audit.
+# The caller grants: contents: read, packages: read.
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label, or a JSON array of labels for self-hosted runners.
+        type: string
+        default: ubuntu-latest
+      working-directory:
+        description: Directory that contains package.json and pnpm-lock.yaml.
+        type: string
+        default: .
+      node-version:
+        description: Forces a Node version. Empty reads it from the repository.
+        type: string
+        default: ""
+      node-version-file:
+        description: File that pins Node, relative to working-directory. Empty picks .nvmrc, .node-version or package.json.
+        type: string
+        default: ""
+      pnpm-version:
+        description: Forces a pnpm version. Empty reads packageManager, then engines.pnpm.
+        type: string
+        default: ""
+      run-lint:
+        description: Run the lint script.
+        type: boolean
+        default: true
+      lint-script:
+        description: Name of the lint script in package.json.
+        type: string
+        default: lint
+      run-format-check:
+        description: Run the format check script.
+        type: boolean
+        default: true
+      format-check-script:
+        description: Name of the format check script.
+        type: string
+        default: format:check
+      run-typecheck:
+        description: Run the type check script.
+        type: boolean
+        default: true
+      typecheck-script:
+        description: Name of the type check script.
+        type: string
+        default: typecheck
+      run-test:
+        description: Run the test script.
+        type: boolean
+        default: true
+      test-script:
+        description: Name of the test script.
+        type: string
+        default: test
+      run-build:
+        description: Run the build script.
+        type: boolean
+        default: true
+      build-script:
+        description: Name of the build script.
+        type: string
+        default: build
+      build-first:
+        description: Build before lint, type check and test (workspaces whose packages export their build output).
+        type: boolean
+        default: false
+      affected-only:
+        description: >-
+          In a pull request, type check, test and build only the workspace packages changed
+          against the base branch and the packages that depend on them (pnpm --filter).
+          Lint and the format check still cover the whole repository.
+        type: boolean
+        default: false
+      env-vars:
+        description: Extra NAME=value lines for every step after the install. Not for secrets.
+        type: string
+        default: ""
+      npm-scope:
+        description: Scope of private packages, for example @your-scope. Empty configures no registry.
+        type: string
+        default: ""
+      npm-registry:
+        description: Registry of that scope.
+        type: string
+        default: https://npm.pkg.github.com
+      postgres-image:
+        description: Starts a Postgres service with this image and sets TEST_DATABASE_URL for the tests. Empty starts none.
+        type: string
+        default: ""
+      postgres-host:
+        description: Host where the job reaches the service (containerised self-hosted runners may need another one).
+        type: string
+        default: localhost
+      run-audit:
+        description: Run `pnpm audit` in its own job.
+        type: boolean
+        default: false
+      audit-level:
+        description: "Lowest severity that fails the audit: low, moderate, high or critical."
+        type: string
+        default: high
+      audit-prod-only:
+        description: Audit production dependencies only.
+        type: boolean
+        default: true
+      skip-release-pull-requests:
+        description: >-
+          Skip pull requests between the development and production branches (release and
+          back-merge). Only safe when the caller also runs CI on push to the development branch.
+        type: boolean
+        default: false
+      development-branch:
+        description: Integration branch, used by skip-release-pull-requests.
+        type: string
+        default: develop
+      production-branch:
+        description: Production branch, used by skip-release-pull-requests.
+        type: string
+        default: main
+      timeout-minutes:
+        description: Job timeout in minutes.
+        type: number
+        default: 30
+    secrets:
+      PACKAGES_TOKEN:
+        description: Token that reads the private packages. Optional; GitHub Packages falls back to GITHUB_TOKEN.
+        required: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  ci:
+    name: Lint, types, tests and build
+    if: >-
+      ${{ !(inputs.skip-release-pull-requests && github.event_name == 'pull_request' &&
+      ((github.head_ref == inputs.development-branch && github.base_ref == inputs.production-branch) ||
+      (github.head_ref == inputs.production-branch && github.base_ref == inputs.development-branch))) }}
+    permissions:
+      contents: read
+      packages: read
+    # A new commit cancels the run of the pull request's older commit. Each pushed commit
+    # keeps its own group, so none of them is left without a full run.
+    concurrency:
+      group: ci-${{ github.workflow }}-${{ inputs.working-directory }}-${{ github.event.pull_request.number || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    services:
+      # An empty image starts no service.
+      postgres:
+        image: ${{ inputs.postgres-image }}
+        env:
+          # A throwaway database that only lives during this job.
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The whole history only when changed packages are compared with the base.
+          fetch-depth: ${{ inputs.affected-only && github.event_name == 'pull_request' && '0' || '1' }}
+
+      - name: Set up Node and pnpm
+        uses: reebotco/workflows/actions/setup-pnpm@v1
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version-file }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+          registry-url: ${{ inputs.npm-scope != '' && inputs.npm-registry || '' }}
+          scope: ${{ inputs.npm-scope }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+        env:
+          # GITHUB_TOKEN is only ever sent to GitHub Packages.
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN || (inputs.npm-registry == 'https://npm.pkg.github.com' && github.token) || '' }}
+
+      - name: Set the extra environment variables
+        if: ${{ inputs.env-vars != '' }}
+        env:
+          ENV_VARS: ${{ inputs.env-vars }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line; do
+            [ -n "${line}" ] || continue
+            if ! [[ "${line}" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+              echo "::error::env-vars lines must look like NAME=value."
+              exit 1
+            fi
+            echo "${line}" >> "${GITHUB_ENV}"
+          done <<< "${ENV_VARS}"
+
+      - name: Choose the packages to check
+        id: scope
+        env:
+          AFFECTED: ${{ inputs.affected-only && github.event_name == 'pull_request' }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          if [ "${AFFECTED}" = "true" ]; then
+            # Changed packages and their dependents; the build also needs their dependencies.
+            # Markdown files and changesets change no code.
+            ignore="--changed-files-ignore-pattern=**/*.md --changed-files-ignore-pattern=.changeset/**"
+            {
+              echo "check=--filter=...[origin/${BASE}] ${ignore}"
+              echo "build=--filter=...[origin/${BASE}]... ${ignore}"
+            } >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build before the checks
+        if: ${{ inputs.run-build && inputs.build-first }}
+        env:
+          SCOPE: ${{ steps.scope.outputs.build }}
+          SCRIPT: ${{ inputs.build-script }}
+        run: |
+          # The scope is several arguments on purpose; set -f keeps its brackets from globbing.
+          set -f
+          # shellcheck disable=SC2086
+          if [ -n "${SCOPE}" ]; then pnpm -r --if-present ${SCOPE} run "${SCRIPT}"; else pnpm run "${SCRIPT}"; fi
+
+      - name: Lint
+        if: ${{ inputs.run-lint }}
+        env:
+          SCRIPT: ${{ inputs.lint-script }}
+        run: pnpm run "${SCRIPT}"
+
+      - name: Check formatting
+        if: ${{ inputs.run-format-check }}
+        env:
+          SCRIPT: ${{ inputs.format-check-script }}
+        run: pnpm run "${SCRIPT}"
+
+      - name: Type check
+        if: ${{ inputs.run-typecheck }}
+        env:
+          SCOPE: ${{ steps.scope.outputs.check }}
+          SCRIPT: ${{ inputs.typecheck-script }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086
+          if [ -n "${SCOPE}" ]; then pnpm -r --if-present ${SCOPE} run "${SCRIPT}"; else pnpm run "${SCRIPT}"; fi
+
+      - name: Point the tests at the Postgres service
+        if: ${{ inputs.postgres-image != '' }}
+        env:
+          DB_HOST: ${{ inputs.postgres-host }}
+          DB_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: echo "TEST_DATABASE_URL=postgresql://postgres:postgres@${DB_HOST}:${DB_PORT}/postgres" >> "${GITHUB_ENV}"
+
+      - name: Test
+        if: ${{ inputs.run-test }}
+        env:
+          SCOPE: ${{ steps.scope.outputs.check }}
+          SCRIPT: ${{ inputs.test-script }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086
+          if [ -n "${SCOPE}" ]; then pnpm -r --if-present ${SCOPE} run "${SCRIPT}"; else pnpm run "${SCRIPT}"; fi
+
+      - name: Build
+        if: ${{ inputs.run-build && !inputs.build-first }}
+        env:
+          SCOPE: ${{ steps.scope.outputs.build }}
+          SCRIPT: ${{ inputs.build-script }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086
+          if [ -n "${SCOPE}" ]; then pnpm -r --if-present ${SCOPE} run "${SCRIPT}"; else pnpm run "${SCRIPT}"; fi
+
+  audit:
+    name: Dependency audit
+    if: ${{ inputs.run-audit }}
+    permissions:
+      contents: read
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The audit only reads the lockfile: nothing is installed.
+      - name: Set up Node and pnpm
+        uses: reebotco/workflows/actions/setup-pnpm@v1
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version-file }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+          cache: "false"
+
+      - name: Audit
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          LEVEL: ${{ inputs.audit-level }}
+          PROD_ONLY: ${{ inputs.audit-prod-only }}
+        run: |
+          set -euo pipefail
+          args=(--audit-level "${LEVEL}")
+          if [ "${PROD_ONLY}" = "true" ]; then args+=(--prod); fi
+          pnpm audit "${args[@]}"

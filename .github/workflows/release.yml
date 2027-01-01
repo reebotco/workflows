@@ -1,0 +1,135 @@
+name: Release
+
+# Reusable. Callers run it on push to the production branch (the release pull
+# request merge or a hotfix). Computes the version the same way as release-pr.yml, creates the
+# annotated tag vX.Y.Z and a GitHub Release with the same notes. Idempotent: it
+# does nothing if the tag already exists, or when versioning is none.
+#
+# The caller grants: contents: write, pull-requests: read (to list the merged pull
+# requests in the notes). Pass APP_ID and APP_PRIVATE_KEY so that the tag and release
+# events can trigger other workflows, or chain a job on the outputs. See README.md.
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label, or a JSON array of labels for self-hosted runners.
+        type: string
+        default: ubuntu-latest
+      versioning:
+        description: semver-tags creates the tag and release. none skips everything.
+        type: string
+        default: semver-tags
+      initial-version:
+        description: Version (X.Y.Z) of the first release, used when there is no v* tag yet.
+        type: string
+        default: "0.1.0"
+      timeout-minutes:
+        description: Job timeout in minutes.
+        type: number
+        default: 10
+    secrets:
+      APP_ID:
+        description: ID of a GitHub App that authors the automation. Optional, falls back to GITHUB_TOKEN.
+        required: false
+      APP_PRIVATE_KEY:
+        description: Private key of that App. Optional.
+        required: false
+    outputs:
+      version:
+        description: Version released (or already released), without the v prefix. Empty with versioning none.
+        value: ${{ jobs.release.outputs.version }}
+      released:
+        description: '"true" when a tag and release were created in this run, otherwise "false".'
+        value: ${{ jobs.release.outputs.released }}
+      tag:
+        description: Tag of the release, vX.Y.Z.
+        value: ${{ jobs.release.outputs.tag }}
+      previous-tag:
+        description: Tag of the previous release, empty on the first one.
+        value: ${{ jobs.release.outputs.previous-tag }}
+      changelog:
+        description: Markdown changelog. It contains commit messages, so pass it to scripts through env only.
+        value: ${{ jobs.release.outputs.changelog }}
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  release:
+    name: Tag and publish the release
+    permissions:
+      contents: write
+      pull-requests: read
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      released: ${{ steps.release.outputs.released || 'false' }}
+      tag: ${{ steps.version.outputs.tag }}
+      previous-tag: ${{ steps.version.outputs.previous-tag }}
+      changelog: ${{ steps.version.outputs.changelog }}
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Skip when versions are managed by the caller
+        if: ${{ inputs.versioning == 'none' }}
+        run: echo "versioning is none, so no tag and no release are created."
+
+      - name: Get a token for the automation
+        id: bot
+        if: ${{ inputs.versioning != 'none' }}
+        uses: reebotco/workflows/actions/bot-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          fallback-token: ${{ github.token }}
+
+      - name: Check out the full history and tags
+        if: ${{ inputs.versioning != 'none' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Compute version and changelog
+        id: version
+        if: ${{ inputs.versioning != 'none' }}
+        uses: reebotco/workflows/actions/next-version@v1
+        with:
+          head: HEAD
+          tag-from: HEAD^
+          versioning: semver-tags
+          initial-version: ${{ inputs.initial-version }}
+          github-token: ${{ steps.bot.outputs.token }}
+
+      - name: Create the tag and the GitHub Release
+        id: release
+        if: ${{ inputs.versioning != 'none' }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          HAS_COMMITS: ${{ steps.version.outputs.has-commits }}
+          NOTES_FILE: ${{ steps.version.outputs.notes-file }}
+        run: |
+          set -euo pipefail
+          if [ "${HAS_COMMITS}" != "true" ]; then
+            echo "No releasable commits since the last tag: nothing to release."
+            echo "released=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if git rev-parse --quiet --verify "refs/tags/${TAG}" > /dev/null; then
+            echo "Tag ${TAG} already exists: skipping (idempotent)."
+            echo "released=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          sha="$(git rev-parse HEAD)"
+          tag_sha="$(gh api "repos/${GH_REPO}/git/tags" \
+            --field tag="${TAG}" --field message="${TAG}" --field object="${sha}" --field type=commit \
+            --jq .sha)"
+          gh api "repos/${GH_REPO}/git/refs" --field ref="refs/tags/${TAG}" --field sha="${tag_sha}" > /dev/null
+          gh release create "${TAG}" --verify-tag --title "${TAG}" --notes-file "${NOTES_FILE}"
+          echo "Released ${TAG}."
+          echo "released=true" >> "${GITHUB_OUTPUT}"

@@ -1,0 +1,357 @@
+name: Publish packages
+
+# Reusable Changesets flow.
+#
+# mode (default auto, chosen from the branch that triggered the caller):
+#   version-pr           development: the Changesets action opens or updates the
+#                        "version packages" pull request. No publish.
+#   snapshot             development: publishes a snapshot prerelease of the pending
+#                        changesets under its own dist-tag.
+#   publish              production: only `changeset publish`; Changesets creates the
+#                        per-package tags and the GitHub Releases.
+#   version-and-publish  single-branch flow: version pull request, then publish when
+#                        it is merged.
+#   auto                 development -> version-pr (plus snapshot when `snapshot` is
+#                        true); production -> publish; any other branch fails.
+#
+# The caller grants contents: write, pull-requests: write and packages: write (a called
+# workflow cannot have more than its caller) and should set a concurrency group.
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label, or a JSON array of labels for self-hosted runners.
+        type: string
+        default: ubuntu-latest
+      mode:
+        description: auto, version-pr, snapshot, publish or version-and-publish.
+        type: string
+        default: auto
+      development-branch:
+        description: Branch where changesets are merged.
+        type: string
+        default: develop
+      production-branch:
+        description: Branch that publishes.
+        type: string
+        default: main
+      snapshot:
+        description: In auto or version-pr mode on development, also publish the snapshot.
+        type: boolean
+        default: false
+      snapshot-tag:
+        description: dist-tag of the snapshot.
+        type: string
+        default: develop
+      working-directory:
+        description: Directory that contains package.json and pnpm-lock.yaml.
+        type: string
+        default: .
+      node-version:
+        description: Forces a Node version. Empty reads it from the repository.
+        type: string
+        default: ""
+      node-version-file:
+        description: File that pins Node, relative to working-directory. Empty picks .nvmrc, .node-version or package.json.
+        type: string
+        default: ""
+      pnpm-version:
+        description: Forces a pnpm version. Empty reads packageManager, then engines.pnpm.
+        type: string
+        default: ""
+      npm-registry:
+        description: Registry to publish to.
+        type: string
+        default: https://npm.pkg.github.com
+      npm-scope:
+        description: Scope of the packages, for example @your-scope. On GitHub Packages it defaults to the repository owner.
+        type: string
+        default: ""
+      build-command:
+        description: Command run before publishing, in a shell. Empty runs none.
+        type: string
+        default: ""
+      version-command:
+        description: Command that applies the changesets.
+        type: string
+        default: pnpm changeset version
+      publish-command:
+        description: Command that publishes the packages. It is not run through a shell.
+        type: string
+        default: pnpm changeset publish
+      snapshot-version-command:
+        description: Command that applies snapshot versions. Empty uses changeset version with the snapshot tag.
+        type: string
+        default: ""
+      snapshot-publish-command:
+        description: Command that publishes the snapshot. Empty uses changeset publish with the snapshot tag, without git tags.
+        type: string
+        default: ""
+      pr-title:
+        description: Title of the version pull request.
+        type: string
+        default: "chore: version packages"
+      commit-message:
+        description: Commit message of the version bump.
+        type: string
+        default: "chore: version packages"
+      timeout-minutes:
+        description: Job timeout in minutes.
+        type: number
+        default: 30
+    secrets:
+      APP_ID:
+        description: ID of a GitHub App that authors the automation. Optional, falls back to GITHUB_TOKEN.
+        required: false
+      APP_PRIVATE_KEY:
+        description: Private key of that App. Optional.
+        required: false
+      PACKAGES_TOKEN:
+        description: Token for the registry. Optional on GitHub Packages, which falls back to GITHUB_TOKEN.
+        required: false
+    outputs:
+      published:
+        description: Whether packages were published ("true" or "false").
+        value: ${{ jobs.publish.outputs.published }}
+      published-packages:
+        description: JSON array of the packages that were published.
+        value: ${{ jobs.publish.outputs.published-packages }}
+
+permissions:
+  contents: write
+  packages: write
+  pull-requests: write
+
+jobs:
+  plan:
+    name: Choose what to run
+    permissions: {}
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: 5
+    outputs:
+      version-pr: ${{ steps.plan.outputs.version-pr }}
+      snapshot: ${{ steps.plan.outputs.snapshot }}
+      publish: ${{ steps.plan.outputs.publish }}
+      with-version: ${{ steps.plan.outputs.with-version }}
+    steps:
+      - name: Resolve the mode
+        id: plan
+        env:
+          MODE: ${{ inputs.mode }}
+          WITH_SNAPSHOT: ${{ inputs.snapshot }}
+          BRANCH: ${{ github.ref_name }}
+          DEVELOPMENT: ${{ inputs.development-branch }}
+          PRODUCTION: ${{ inputs.production-branch }}
+        run: |
+          set -euo pipefail
+          version_pr=false; snapshot=false; publish=false; with_version=false
+          if [ "${MODE}" = "auto" ]; then
+            if [ "${BRANCH}" = "${DEVELOPMENT}" ]; then
+              MODE=version-pr
+            elif [ "${BRANCH}" = "${PRODUCTION}" ]; then
+              MODE=publish
+            else
+              echo "::error::mode auto needs the ${DEVELOPMENT} or ${PRODUCTION} branch, got ${BRANCH}. Set mode explicitly."
+              exit 1
+            fi
+          fi
+          case "${MODE}" in
+            version-pr) version_pr=true; snapshot="${WITH_SNAPSHOT}" ;;
+            snapshot) snapshot=true ;;
+            publish) publish=true ;;
+            version-and-publish) publish=true; with_version=true ;;
+            *) echo "::error::Unknown mode ${MODE}."; exit 1 ;;
+          esac
+          echo "mode=${MODE} version-pr=${version_pr} snapshot=${snapshot} publish=${publish}"
+          {
+            echo "version-pr=${version_pr}"
+            echo "snapshot=${snapshot}"
+            echo "publish=${publish}"
+            echo "with-version=${with_version}"
+          } >> "${GITHUB_OUTPUT}"
+
+  version-pr:
+    name: Open the version pull request
+    needs: plan
+    if: ${{ needs.plan.outputs.version-pr == 'true' }}
+    permissions:
+      contents: write
+      packages: read
+      pull-requests: write
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Get a token for the automation
+        id: bot
+        uses: reebotco/workflows/actions/bot-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          fallback-token: ${{ github.token }}
+
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # changesets/action runs git commands (branch, commit, tags) in this checkout.
+          token: ${{ steps.bot.outputs.token }}
+
+      - name: Set up Node and pnpm
+        uses: reebotco/workflows/actions/setup-pnpm@v1
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version-file }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+          registry-url: ${{ inputs.npm-registry }}
+          scope: ${{ inputs.npm-scope }}
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.working-directory }}
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN || (inputs.npm-registry == 'https://npm.pkg.github.com' && github.token) || '' }}
+
+      # No publish script: the action only opens or updates the pull request.
+      - name: Create or update the version pull request
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          cwd: ${{ inputs.working-directory }}
+          version-script: ${{ inputs.version-command }}
+          pr-title: ${{ inputs.pr-title }}
+          commit-message: ${{ inputs.commit-message }}
+          github-token: ${{ steps.bot.outputs.token }}
+        env:
+          GITHUB_TOKEN: ${{ steps.bot.outputs.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN || (inputs.npm-registry == 'https://npm.pkg.github.com' && github.token) || '' }}
+
+  snapshot:
+    name: Publish the snapshot
+    needs: plan
+    if: ${{ needs.plan.outputs.snapshot == 'true' }}
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node and pnpm
+        uses: reebotco/workflows/actions/setup-pnpm@v1
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version-file }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+          registry-url: ${{ inputs.npm-registry }}
+          scope: ${{ inputs.npm-scope }}
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.working-directory }}
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN || (inputs.npm-registry == 'https://npm.pkg.github.com' && github.token) || '' }}
+
+      - name: Check for pending changesets
+        id: pending
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          count="$(find .changeset -maxdepth 1 -name '*.md' ! -name README.md | wc -l)"
+          if [ "${count}" -gt 0 ]; then
+            echo "found=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "No pending changesets: no snapshot to publish."
+            echo "found=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Version as snapshot and publish
+        if: ${{ steps.pending.outputs.found == 'true' }}
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN || (inputs.npm-registry == 'https://npm.pkg.github.com' && github.token) || '' }}
+          TAG: ${{ inputs.snapshot-tag }}
+          BUILD_COMMAND: ${{ inputs.build-command }}
+          VERSION_COMMAND: ${{ inputs.snapshot-version-command }}
+          PUBLISH_COMMAND: ${{ inputs.snapshot-publish-command }}
+        run: |
+          set -euo pipefail
+          if [ -n "${VERSION_COMMAND}" ]; then bash -c "${VERSION_COMMAND}"; else pnpm changeset version --snapshot "${TAG}"; fi
+          if [ -n "${BUILD_COMMAND}" ]; then bash -c "${BUILD_COMMAND}"; fi
+          if [ -n "${PUBLISH_COMMAND}" ]; then bash -c "${PUBLISH_COMMAND}"; else pnpm changeset publish --tag "${TAG}" --no-git-tag; fi
+
+  publish:
+    name: Publish packages
+    needs: plan
+    if: ${{ needs.plan.outputs.publish == 'true' }}
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: write
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      published: ${{ steps.changesets.outputs.published }}
+      published-packages: ${{ steps.changesets.outputs.publishedPackages }}
+    steps:
+      - name: Get a token for the automation
+        id: bot
+        uses: reebotco/workflows/actions/bot-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          fallback-token: ${{ github.token }}
+
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # changesets/action runs git commands (branch, commit, tags) in this checkout.
+          token: ${{ steps.bot.outputs.token }}
+
+      - name: Set up Node and pnpm
+        uses: reebotco/workflows/actions/setup-pnpm@v1
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version-file }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+          registry-url: ${{ inputs.npm-registry }}
+          scope: ${{ inputs.npm-scope }}
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.working-directory }}
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN || (inputs.npm-registry == 'https://npm.pkg.github.com' && github.token) || '' }}
+
+      - name: Build
+        if: ${{ inputs.build-command != '' }}
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+        run: bash -c "${BUILD_COMMAND}"
+
+      # Without a version script the action only publishes (and pushes the per-package
+      # tags and creates the GitHub Releases). With version-and-publish it also opens
+      # the version pull request.
+      - name: Publish (and version, in version-and-publish mode)
+        id: changesets
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          cwd: ${{ inputs.working-directory }}
+          version-script: ${{ needs.plan.outputs.with-version == 'true' && inputs.version-command || '' }}
+          publish-script: ${{ inputs.publish-command }}
+          pr-title: ${{ inputs.pr-title }}
+          commit-message: ${{ inputs.commit-message }}
+          github-token: ${{ steps.bot.outputs.token }}
+          create-github-releases: true
+        env:
+          GITHUB_TOKEN: ${{ steps.bot.outputs.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN || (inputs.npm-registry == 'https://npm.pkg.github.com' && github.token) || '' }}

@@ -1,0 +1,120 @@
+name: Back-merge
+
+# Reusable. Callers run it on push to the production branch. If it has non-merge
+# commits that the development branch does not (hotfixes), it opens or updates ONE
+# pull request back into development, titled `chore: back-merge <production> into
+# <development>`.
+# Otherwise it does nothing. Merge that pull request with a MERGE COMMIT, never
+# squash. A squash gives the same changes new commit hashes, so the content is
+# compared too: when development already had exactly the files production has now (a release
+# merged with a squash), there is nothing to bring back and nothing is opened.
+#
+# The caller grants: contents: read, pull-requests: write.
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label, or a JSON array of labels for self-hosted runners.
+        type: string
+        default: ubuntu-latest
+      development-branch:
+        description: Integration branch (base of the back-merge pull request).
+        type: string
+        default: develop
+      production-branch:
+        description: Production branch (head of the back-merge pull request).
+        type: string
+        default: main
+      timeout-minutes:
+        description: Job timeout in minutes.
+        type: number
+        default: 10
+    secrets:
+      APP_ID:
+        description: ID of a GitHub App that authors the automation. Optional, falls back to GITHUB_TOKEN.
+        required: false
+      APP_PRIVATE_KEY:
+        description: Private key of that App. Optional.
+        required: false
+    outputs:
+      pull-request-number:
+        description: Number of the back-merge pull request, empty when none is needed.
+        value: ${{ jobs.back-merge.outputs.pull-request-number }}
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  back-merge:
+    name: Open or update the back-merge pull request
+    permissions:
+      contents: read
+      pull-requests: write
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      pull-request-number: ${{ steps.pr.outputs.number }}
+    env:
+      GH_REPO: ${{ github.repository }}
+      DEVELOP: ${{ inputs.development-branch }}
+      PRODUCTION: ${{ inputs.production-branch }}
+    steps:
+      - name: Get a token for the automation
+        id: bot
+        uses: reebotco/workflows/actions/bot-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          fallback-token: ${{ github.token }}
+
+      - name: Check out the full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.production-branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Open or update the pull request when development is missing commits
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          TITLE: "chore: back-merge ${{ inputs.production-branch }} into ${{ inputs.development-branch }}"
+        run: |
+          set -euo pipefail
+          missing="$(git log "origin/${DEVELOP}..origin/${PRODUCTION}" --no-merges --format='- %s (%h)')"
+          if [ -z "${missing}" ]; then
+            echo "${DEVELOP} already has every commit of ${PRODUCTION}: nothing to back-merge."
+            echo "number=" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          # A squashed release leaves a commit only on production whose files development already had.
+          # Opening a pull request for it starts a loop with the release pull request. Only
+          # the development branch's history since the branches last met counts, so a hotfix that reverts
+          # production to an older release is still reported.
+          tree="$(git rev-parse "origin/${PRODUCTION}^{tree}")"
+          base="$(git merge-base "origin/${DEVELOP}" "origin/${PRODUCTION}")"
+          trees="$(git log --format=%T "${base}..origin/${DEVELOP}"; git rev-parse "${base}^{tree}")"
+          if grep -qxF "${tree}" <<< "${trees}"; then
+            echo "::warning::${PRODUCTION} has commits ${DEVELOP} does not, but no new content: a release was merged with a squash. Merge releases with a merge commit."
+            echo "number=" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          {
+            echo "> Merge this pull request with a **merge commit** (Create a merge commit), never with a squash."
+            echo
+            echo "Brings the commits that reached \`${PRODUCTION}\` outside the release flow (hotfixes) back into \`${DEVELOP}\`."
+            echo
+            echo "${missing}"
+          } > "${RUNNER_TEMP}/back-merge-body.md"
+          number="$(gh pr list --head "${PRODUCTION}" --base "${DEVELOP}" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "${number}" ]; then
+            gh pr edit "${number}" --title "${TITLE}" --body-file "${RUNNER_TEMP}/back-merge-body.md"
+            echo "Updated pull request #${number}."
+          else
+            url="$(gh pr create --head "${PRODUCTION}" --base "${DEVELOP}" --title "${TITLE}" --body-file "${RUNNER_TEMP}/back-merge-body.md")"
+            number="${url##*/}"
+            echo "Opened ${url}."
+          fi
+          echo "number=${number}" >> "${GITHUB_OUTPUT}"

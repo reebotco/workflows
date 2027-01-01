@@ -1,0 +1,63 @@
+name: Branch policy
+
+# Reusable. Callers run it on pull_request (types opened, edited, synchronize,
+# reopened; `edited` re-checks the title). The caller grants: contents: read.
+# - Into production: only from the development branch or hotfix/*.
+# - Into development and integration branches: work branches, bot branches
+#   (changeset-release/*, dependabot/*, renovate/*) and each other.
+# - Optionally, the title must be a Conventional Commit.
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label, or a JSON array of labels for self-hosted runners.
+        type: string
+        default: ubuntu-latest
+      development-branch:
+        description: Branch where work is integrated.
+        type: string
+        default: develop
+      production-branch:
+        description: Branch that is released to production.
+        type: string
+        default: main
+      integration-branches:
+        description: Extra integration branches, comma or newline separated.
+        type: string
+        default: ""
+      branch-prefixes:
+        description: Allowed work branch prefixes, comma or newline separated. Empty uses the defaults.
+        type: string
+        default: ""
+      check-title:
+        description: Require a Conventional Commits pull request title.
+        type: boolean
+        default: true
+      timeout-minutes:
+        description: Job timeout in minutes.
+        type: number
+        default: 10
+
+permissions:
+  contents: read
+
+jobs:
+  branch-policy:
+    name: Branch and title policy
+    permissions:
+      contents: read
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Check the policy
+        uses: reebotco/workflows/actions/branch-policy@v1
+        with:
+          base-ref: ${{ github.event.pull_request.base.ref }}
+          head-ref: ${{ github.event.pull_request.head.ref }}
+          title: ${{ github.event.pull_request.title }}
+          check-title: ${{ inputs.check-title }}
+          development-branch: ${{ inputs.development-branch }}
+          production-branch: ${{ inputs.production-branch }}
+          integration-branches: ${{ inputs.integration-branches }}
+          branch-prefixes: ${{ inputs.branch-prefixes }}

@@ -1,0 +1,55 @@
+name: Stale branches
+
+# Reusable. Callers run it on a schedule. Comments on branches without recent commits
+# and deletes them later. The caller grants: contents: write, pull-requests: read.
+# Try it first with dry-run: true.
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label, or a JSON array of labels for self-hosted runners.
+        type: string
+        default: ubuntu-latest
+      days-before-branch-stale:
+        description: Days since the last commit before a branch is marked stale.
+        type: number
+        default: 30
+      days-before-branch-delete:
+        description: Further days after being marked stale before the branch is deleted.
+        type: number
+        default: 15
+      exempt-branches-regex:
+        description: Branches that are never touched.
+        type: string
+        default: "^(main|master|develop)$"
+      dry-run:
+        description: Preview only, without comments or deletions.
+        type: boolean
+        default: false
+      timeout-minutes:
+        description: Job timeout in minutes.
+        type: number
+        default: 15
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  cleanup:
+    name: Remove stale branches
+    permissions:
+      contents: write
+      pull-requests: read
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Remove stale branches
+        uses: fpicalausa/remove-stale-branches@v2.6.1
+        with:
+          dry-run: ${{ inputs.dry-run }}
+          days-before-branch-stale: ${{ inputs.days-before-branch-stale }}
+          days-before-branch-delete: ${{ inputs.days-before-branch-delete }}
+          exempt-branches-regex: ${{ inputs.exempt-branches-regex }}
+          ignore-branches-with-open-prs: true
